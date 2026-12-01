@@ -241,20 +241,23 @@ async def call_ollama(
     request: Request,
     messages: list[dict],
     model: str,
+    math: bool = False,
 ) -> dict:
     with ollama_errors(request):
-        return await request.app.state.ai_client.chat(messages, model)
+        return await request.app.state.ai_client.chat(messages, model, math)
 
 
 async def open_ollama_stream(
     request: Request,
     messages: list[dict],
     model: str,
+    math: bool = False,
 ) -> httpx.Response:
     with ollama_errors(request):
         return await request.app.state.ai_client.open_chat_stream(
             messages,
             model,
+            math,
         )
 
 
@@ -462,6 +465,7 @@ async def generate_answer(
     ai_client = request.app.state.ai_client
     response_cache = request.app.state.response_cache
     model = ai_client.model_for(payload.prompt, payload.task)
+    math = ai_client.is_math(payload.prompt, payload.task)
 
     # Measure cache lookup time separately from LLM generation.
     cache_started = time.perf_counter_ns()
@@ -493,6 +497,7 @@ async def generate_answer(
                 }
             ],
             model,
+            math,
         )
 
         cache_hit = False
@@ -528,11 +533,16 @@ async def generate_answer_stream(
         payload.prompt,
         payload.task,
     )
+    math = request.app.state.ai_client.is_math(
+        payload.prompt,
+        payload.task,
+    )
 
     response = await open_ollama_stream(
         request,
         [{"role": "user", "content": payload.prompt}],
         model,
+        math,
     )
 
     async def save(result: dict) -> None:
@@ -552,11 +562,16 @@ async def chat(payload: ChatRequest, request: Request):
         payload.message,
         payload.task,
     )
+    math = request.app.state.ai_client.is_math(
+        payload.message,
+        payload.task,
+    )
 
     result = await call_ollama(
         request,
         [*history, {"role": "user", "content": payload.message}],
         model,
+        math,
     )
 
     record_id = await save_chat_turn(
@@ -581,11 +596,16 @@ async def chat_stream(payload: ChatRequest, request: Request):
         payload.message,
         payload.task,
     )
+    math = request.app.state.ai_client.is_math(
+        payload.message,
+        payload.task,
+    )
 
     response = await open_ollama_stream(
         request,
         [*history, {"role": "user", "content": payload.message}],
         model,
+        math,
     )
 
     async def save(result: dict) -> None:

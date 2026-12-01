@@ -63,37 +63,68 @@ class AIClient:
             float(temperature) if temperature else None
         )
 
+        # Unset means Ollama's default, which is to think first on thinking
+        # models (e.g. Qwen3.5): hidden tokens that add seconds per answer.
+        think = os.getenv("OLLAMA_THINK")
+        self.think = (
+            think.strip().lower() == "true" if think else None
+        )
+
+        # Math is more accurate with thinking on. Thinking tokens count toward
+        # num_predict, so a low limit can cut the answer off (empty content).
+        math_think = os.getenv("OLLAMA_MATH_THINK")
+        self.math_think = (
+            math_think.strip().lower() == "true"
+            if math_think
+            else self.think
+        )
+
+        self.math_num_predict = int(
+            os.getenv("OLLAMA_MATH_NUM_PREDICT", self.num_predict)
+        )
+
         self.embedding_model = os.getenv(
             "OLLAMA_EMBED_MODEL",
             "nomic-embed-text",
         )
 
-    def model_for(self, text: str, task: str = "auto") -> str:
+    def is_math(self, text: str, task: str = "auto") -> bool:
         if task == "math":
-            return self.math_model
+            return True
 
-        if task == "auto" and MATH_PATTERN.search(text):
-            return self.math_model
+        return task == "auto" and bool(MATH_PATTERN.search(text))
 
-        return self.model
+    def model_for(self, text: str, task: str = "auto") -> str:
+        return self.math_model if self.is_math(text, task) else self.model
 
-    def _options(self, limit_output: bool = True) -> dict:
+    def _options(
+        self,
+        limit_output: bool = True,
+        math: bool = False,
+    ) -> dict:
         # Same num_ctx on every call, otherwise Ollama reloads the model.
         options = {"num_ctx": self.num_ctx}
 
         if limit_output:
-            options["num_predict"] = self.num_predict
+            options["num_predict"] = (
+                self.math_num_predict if math else self.num_predict
+            )
 
         if self.temperature is not None:
             options["temperature"] = self.temperature
 
         return options
 
+    def _think(self, math: bool = False) -> dict:
+        think = self.math_think if math else self.think
+        return {} if think is None else {"think": think}
+
     async def _post(
         self,
         path: str,
         body: dict,
         model: str | None = None,
+        math: bool = False,
     ) -> dict:
         response = await self.client.post(
             path,
@@ -101,6 +132,7 @@ class AIClient:
                 "model": model or self.model,
                 "stream": False,
                 "keep_alive": self.keep_alive,
+                **self._think(math),
                 **body,
             },
         )
@@ -147,14 +179,16 @@ class AIClient:
         self,
         messages: list[dict],
         model: str | None = None,
+        math: bool = False,
     ) -> dict:
         data = await self._post(
             "/api/chat",
             {
                 "messages": self._with_system_prompt(messages),
-                "options": self._options(),
+                "options": self._options(math=math),
             },
             model,
+            math,
         )
 
         return {
@@ -166,6 +200,7 @@ class AIClient:
         self,
         messages: list[dict],
         model: str | None = None,
+        math: bool = False,
     ) -> httpx.Response:
         # Returns once Ollama starts answering, so connection/model errors
         # surface here before the response to the caller has started.
@@ -176,8 +211,9 @@ class AIClient:
                 "model": model or self.model,
                 "stream": True,
                 "keep_alive": self.keep_alive,
+                **self._think(math),
                 "messages": self._with_system_prompt(messages),
-                "options": self._options(),
+                "options": self._options(math=math),
             },
         )
         response = await self.client.send(request, stream=True)
